@@ -1,0 +1,21 @@
+# Build outputs
+bin/
+obj/
+
+# NuGet local package cache
+.packages/
+
+# IDE / editor
+.vs/
+.vscode/
+*.user
+*.suo
+*.DotSettings.user
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Generated API dumps (re-generate with cmd/dump-classlibinfo.bat)
+_EXTERNAL_APIS/ClassLibInfo/
