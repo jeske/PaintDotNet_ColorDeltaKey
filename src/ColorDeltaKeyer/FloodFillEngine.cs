@@ -38,7 +38,7 @@ internal static class FloodFillEngine
 
         // Check if start point itself is screen-like
         var startPixel = source[startPoint.X, startPoint.Y];
-        float startDelta = DeltaKeyerMath.ComputeDelta(
+        float startDelta = DeltaKeyerMath.ComputeDeltaRgb(
             startPixel.R, startPixel.G, startPixel.B, domChannel) * gain;
         if (startDelta <= floodThreshold)
         {
@@ -55,7 +55,7 @@ internal static class FloodFillEngine
             var (x, y) = queue.Dequeue();
 
             var pixel = source[x, y];
-            float delta = DeltaKeyerMath.ComputeDelta(
+            float delta = DeltaKeyerMath.ComputeDeltaRgb(
                 pixel.R, pixel.G, pixel.B, domChannel) * gain;
 
             if (delta > floodThreshold)
