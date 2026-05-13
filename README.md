@@ -1,7 +1,7 @@
 # Color Delta Key — Paint.NET Plugin
 
 (C)opyright 2026 by David Jeske
-Released under the Apache 2.0 License for all to share.
+Released under the Apache 2.0 License for all to use, share, borrow, (and fix?!)
 
 https://github.com/jeske/PaintDotNet_ColorDeltaKey
 
