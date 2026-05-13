@@ -11,7 +11,7 @@ A cinema style chroma keyer (green screen / blue screen removal) for [Paint.NET]
 
 ## What It Does
 
-- **Removes colored backgrounds** (green screen, blue screen, or any solid color) while preserving edge detail and shadow transparency
+- **Removes colored backgrounds** green/blue screens in RGB mode, any solid color in HSV mode.
 - **Two computation modes:**
   - **RGB** — channel-difference keying (fast, great for pure green/blue screens)
   - **HSV** — hue-based keying (better for non-standard background colors)
@@ -44,7 +44,7 @@ A cinema style chroma keyer (green screen / blue screen removal) for [Paint.NET]
 
 | Control | What It Does |
 |---------|-------------|
-| **Sample Point** | Crosshair — drag onto your background color. The algorithm auto-detects the screen channel. |
+| **Sample Point** | Crosshair — drag onto your background color. |
 | **Delta Computation** | RGB (channel difference) or HSV (hue-based). Try HSV if RGB doesn't work well. |
 | **Clean Background** | Threshold above which pixels are fully transparent (removed). Lower = more aggressive. |
 | **Clean Foreground** | Threshold below which pixels are fully opaque (kept). Raise to protect foreground. |
@@ -104,4 +104,6 @@ MIT
 
 ## Credits
 
-Developed by [Artificial Necessity](https://artificialnecessity.com). Inspired by DaVinci Resolve's Delta Keyer and professional broadcast VFX keying algorithms.
+Developed by David Jeske - [Artificial Necessity](https://artificialnecessity.com).
+ 
+Inspired by DaVinci Resolve's Delta Keyer and professional broadcast VFX keying algorithms.
