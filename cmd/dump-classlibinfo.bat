@@ -31,12 +31,12 @@ echo Using: %TOOL%
 if not exist "%OUTDIR%" mkdir "%OUTDIR%"
 
 echo Dumping Paint.NET assemblies...
-"%TOOL%" "%PDNROOT%\PaintDotNet.Effects.Core.dll" "%OUTDIR%\PaintDotNet.Effects.Core.api.hjson" --visibility all --format hjson
-"%TOOL%" "%PDNROOT%\PaintDotNet.PropertySystem.dll" "%OUTDIR%\PaintDotNet.PropertySystem.api.hjson" --visibility all --format hjson
-"%TOOL%" "%PDNROOT%\PaintDotNet.Primitives.dll" "%OUTDIR%\PaintDotNet.Primitives.api.hjson" --visibility all --format hjson
-"%TOOL%" "%PDNROOT%\PaintDotNet.Core.dll" "%OUTDIR%\PaintDotNet.Core.api.hjson" --visibility all --format hjson
-"%TOOL%" "%PDNROOT%\PaintDotNet.Base.dll" "%OUTDIR%\PaintDotNet.Base.api.hjson" --visibility all --format hjson
-"%TOOL%" "%PDNROOT%\PaintDotNet.Fundamentals.dll" "%OUTDIR%\PaintDotNet.Fundamentals.api.hjson" --visibility all --format hjson
+"%TOOL%" "%PDNROOT%\PaintDotNet.Effects.Core.dll" "%OUTDIR%\PaintDotNet.Effects.Core.api.txt" --format flat
+"%TOOL%" "%PDNROOT%\PaintDotNet.PropertySystem.dll" "%OUTDIR%\PaintDotNet.PropertySystem.api.txt" --format flat
+"%TOOL%" "%PDNROOT%\PaintDotNet.Primitives.dll" "%OUTDIR%\PaintDotNet.Primitives.api.txt" --format flat
+"%TOOL%" "%PDNROOT%\PaintDotNet.Core.dll" "%OUTDIR%\PaintDotNet.Core.api.txt" --format flat
+"%TOOL%" "%PDNROOT%\PaintDotNet.Base.dll" "%OUTDIR%\PaintDotNet.Base.api.txt" --format flat
+"%TOOL%" "%PDNROOT%\PaintDotNet.Fundamentals.dll" "%OUTDIR%\PaintDotNet.Fundamentals.api.txt" --format flat
 
 echo Done. API dumps written to %OUTDIR%\
-dir /b "%OUTDIR%\*.api.hjson"
+dir /b "%OUTDIR%\*.api.txt"

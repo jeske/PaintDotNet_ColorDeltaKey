@@ -64,7 +64,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="ArtificialNecessity.CodeAnalyzers" Version="0.1.27">
+    <PackageReference Include="ArtificialNecessity.CodeAnalyzers" Version="0.1.29">
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers</IncludeAssets>
     </PackageReference>
