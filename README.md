@@ -1,7 +1,9 @@
 # Color Delta Key — Paint.NET Plugin
 
-Author: David Jeske
-Repo: https://github.com/jeske/PaintDotNet_ColorDeltaKey
+(C)opyright 2026 by David Jeske
+Released under the Apache 2.0 License for all to share.
+
+https://github.com/jeske/PaintDotNet_ColorDeltaKey
 
 A cinema style chroma keyer (green screen / blue screen removal) for [Paint.NET](https://getpaint.net). Unlike simple "magic wand" or flood-fill deletion tools, this plugin produces **continuous alpha** — shadows become semi-transparent, edges stay clean, and you get results comparable to DaVinci Resolve's Delta Keyer or Nuke's keying nodes.
 
