@@ -1,13 +1,12 @@
 using PaintDotNet;
 using PaintDotNet.Imaging;
 using PaintDotNet.Rendering;
-using System;
 using System.Collections.Generic;
 
 namespace AN.ColorDeltaKeyer;
 
 /// <summary>
-/// Flood fill traversal engine. Starts from a sample point and walks
+/// Flood fill traversal engine. Starts from a seed point and walks
 /// outward to connected pixels whose delta exceeds the flood threshold.
 /// Produces a boolean mask of the flood region.
 /// </summary>
@@ -22,7 +21,8 @@ internal static class FloodFillEngine
         RegionPtr<ColorBgra32> source,
         SizeInt32 size,
         Point2Int32 startPoint,
-        DeltaKeyerMath.ScreenChannel channel,
+        int domChannel,
+        float gain,
         float floodThreshold)
     {
         int width = size.Width;
@@ -39,7 +39,7 @@ internal static class FloodFillEngine
         // Check if start point itself is screen-like
         var startPixel = source[startPoint.X, startPoint.Y];
         float startDelta = DeltaKeyerMath.ComputeDelta(
-            startPixel.R, startPixel.G, startPixel.B, channel);
+            startPixel.R, startPixel.G, startPixel.B, domChannel) * gain;
         if (startDelta <= floodThreshold)
         {
             return mask;
@@ -56,7 +56,7 @@ internal static class FloodFillEngine
 
             var pixel = source[x, y];
             float delta = DeltaKeyerMath.ComputeDelta(
-                pixel.R, pixel.G, pixel.B, channel);
+                pixel.R, pixel.G, pixel.B, domChannel) * gain;
 
             if (delta > floodThreshold)
             {

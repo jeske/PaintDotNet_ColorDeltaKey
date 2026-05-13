@@ -12,6 +12,8 @@ namespace AN.ColorDeltaKeyer;
 /// <summary>
 /// Color Delta Key effect — a color-difference keyer for removing
 /// green/blue/red screen backgrounds with proper alpha output.
+/// The user places a crosshair on the background color; the algorithm
+/// auto-detects the channel and uses gain normalization from the sample.
 /// </summary>
 public sealed class ColorDeltaKeyEffect : PropertyBasedBitmapEffect
 {
@@ -21,30 +23,34 @@ public sealed class ColorDeltaKeyEffect : PropertyBasedBitmapEffect
     // ── Property names ──
     private enum PropertyNames
     {
-        ScreenChannel,
+        SamplePoint,
         Mode,
         Tolerance,
-        PreserveDetail,
-        DetailSensitivity,
+        CleanBlack,
         SpillSuppression,
         SpillStrength,
+        HighlightSpillPixels,
+        FloodSeedPoint,
         FloodThreshold,
-        HighlightSpillPixels
+        AutoCalibrate
     }
 
-    // ── Cached property values (set in OnSetToken, read in OnRender) ──
-    private DeltaKeyerMath.ScreenChannel screenChannel;
+    // ── Cached state (set in OnSetToken, read in OnRender) ──
+    private int domChannel;         // 0=R, 1=G, 2=B (auto-detected from sample)
+    private float gain;             // normalization gain from sample pixel
     private ModeType mode;
-    private float cleanWhite;   // from Tolerance slider
-    private bool preserveDetail;
-    private float cleanBlack;   // from DetailSensitivity slider
+    private float cleanWhite;       // from Tolerance slider
+    private float cleanBlack;       // from CleanBlack slider
     private bool spillSuppression;
     private float spillStrength;
-    private float floodThreshold;
     private bool highlightSpillPixels;
-
-    // ── Flood fill state (computed in OnSetToken) ──
+    private float floodThreshold;
     private bool[,]? floodMask;
+
+    // ── Auto-calibration state ──
+    private float autoCleanBlack;
+    private float autoCleanWhite;
+    private int lastAutoCalibrateValue;
 
     // ── Constructor ──
     public ColorDeltaKeyEffect()
@@ -63,56 +69,66 @@ public sealed class ColorDeltaKeyEffect : PropertyBasedBitmapEffect
     {
         var properties = new List<Property>
         {
-            StaticListChoiceProperty.CreateForEnum(
-                PropertyNames.ScreenChannel,
-                DeltaKeyerMath.ScreenChannel.Green),
+            // Crosshair sample point on the thumbnail
+            new DoubleVectorProperty(
+                PropertyNames.SamplePoint,
+                new Vector2Double(-1, -1),
+                new Vector2Double(-1, -1),
+                new Vector2Double(+1, +1)),
 
             StaticListChoiceProperty.CreateForEnum(
                 PropertyNames.Mode,
                 ModeType.FullImage),
 
-            new Int32Property(PropertyNames.Tolerance, 30, 0, 100),
+            new DoubleProperty(PropertyNames.Tolerance, 0.60, 0.0, 1.0),
 
-            new BooleanProperty(PropertyNames.PreserveDetail, false),
-            new Int32Property(PropertyNames.DetailSensitivity, 50, 0, 100),
+            new DoubleProperty(PropertyNames.CleanBlack, 0.50, 0.0, 1.0),
 
-            new BooleanProperty(PropertyNames.SpillSuppression, false),
-            new Int32Property(PropertyNames.SpillStrength, 50, 0, 100),
+            new BooleanProperty(PropertyNames.SpillSuppression, true),
+            new Int32Property(PropertyNames.SpillStrength, 80, 0, 100),
             new BooleanProperty(PropertyNames.HighlightSpillPixels, false),
 
+            // Flood fill seed point (second crosshair)
+            new DoubleVectorProperty(
+                PropertyNames.FloodSeedPoint,
+                new Vector2Double(0, 0),
+                new Vector2Double(-1, -1),
+                new Vector2Double(+1, +1)),
+
             new Int32Property(PropertyNames.FloodThreshold, 10, 0, 100),
+
+            // Auto-calibrate: IncrementButton, each click triggers histogram scan
+            new Int32Property(PropertyNames.AutoCalibrate, 0, 0, 100),
         };
 
-        // Rules: DetailSensitivity only active when PreserveDetail is on
-        //        SpillStrength/HighlightSpill only active when SpillSuppression is on
-        //        FloodThreshold only active when Mode is FloodFill
         var rules = new List<PropertyCollectionRule>
         {
-            // inverse=false: target is read-only when source bool is false
-            new ReadOnlyBoundToBooleanRule(PropertyNames.DetailSensitivity, PropertyNames.PreserveDetail, false),
-            new ReadOnlyBoundToBooleanRule(PropertyNames.SpillStrength, PropertyNames.SpillSuppression, false),
-            new ReadOnlyBoundToBooleanRule(PropertyNames.HighlightSpillPixels, PropertyNames.SpillSuppression, false),
-            // FloodThreshold is read-only when Mode == FullImage
+            // SpillStrength/Highlight read-only when SpillSuppression is unchecked
+            new ReadOnlyBoundToBooleanRule(PropertyNames.SpillStrength, PropertyNames.SpillSuppression, true),
+            new ReadOnlyBoundToBooleanRule(PropertyNames.HighlightSpillPixels, PropertyNames.SpillSuppression, true),
+            // FloodSeedPoint and FloodThreshold read-only when Mode is FullImage
             new ReadOnlyBoundToValueRule<object, StaticListChoiceProperty>(
                 PropertyNames.FloodThreshold, PropertyNames.Mode, ModeType.FullImage, false),
+            new ReadOnlyBoundToValueRule<object, StaticListChoiceProperty>(
+                PropertyNames.FloodSeedPoint, PropertyNames.Mode, ModeType.FullImage, false),
         };
 
         return new PropertyCollection(properties, rules);
     }
 
-    // ── Customize UI labels ──
+    // ── Customize UI labels and control types ──
     protected override ControlInfo OnCreateConfigUI(PropertyCollection props)
     {
         ControlInfo info = CreateDefaultConfigUI(props);
 
+        // Sample point crosshair
         info.SetPropertyControlValue(
-            PropertyNames.ScreenChannel,
+            PropertyNames.SamplePoint,
             ControlInfoPropertyNames.DisplayName,
-            "Background Color");
-        info.SetPropertyControlValue(
-            PropertyNames.ScreenChannel,
-            ControlInfoPropertyNames.Description,
-            "Which color is your background? (Green for green screen, etc.)");
+            "Sample Point (drag onto background color)");
+        info.SetPropertyControlType(
+            PropertyNames.SamplePoint,
+            PropertyControlType.PanAndSlider);
 
         info.SetPropertyControlValue(
             PropertyNames.Mode,
@@ -122,28 +138,20 @@ public sealed class ColorDeltaKeyEffect : PropertyBasedBitmapEffect
         info.SetPropertyControlValue(
             PropertyNames.Tolerance,
             ControlInfoPropertyNames.DisplayName,
-            "Tolerance");
+            "Clean Background");
         info.SetPropertyControlValue(
             PropertyNames.Tolerance,
             ControlInfoPropertyNames.Description,
-            "How aggressively to remove the background. Higher = removes more.");
+            "Delta above this = fully transparent (removed). Lower = more aggressive keying.");
 
         info.SetPropertyControlValue(
-            PropertyNames.PreserveDetail,
-            ControlInfoPropertyNames.DisplayName, "");
-        info.SetPropertyControlValue(
-            PropertyNames.PreserveDetail,
-            ControlInfoPropertyNames.Description,
-            "Preserve Detail — try to keep shadows and reflections in the removed area");
-
-        info.SetPropertyControlValue(
-            PropertyNames.DetailSensitivity,
+            PropertyNames.CleanBlack,
             ControlInfoPropertyNames.DisplayName,
-            "Detail Sensitivity");
+            "Clean Foreground");
         info.SetPropertyControlValue(
-            PropertyNames.DetailSensitivity,
+            PropertyNames.CleanBlack,
             ControlInfoPropertyNames.Description,
-            "How much shadow/reflection detail to preserve. Higher = more detail.");
+            "Delta below this = fully opaque (kept). Raise to protect more foreground.");
 
         info.SetPropertyControlValue(
             PropertyNames.SpillSuppression,
@@ -164,7 +172,16 @@ public sealed class ColorDeltaKeyEffect : PropertyBasedBitmapEffect
         info.SetPropertyControlValue(
             PropertyNames.HighlightSpillPixels,
             ControlInfoPropertyNames.Description,
-            "Highlight Affected Pixels — show which pixels are being corrected (debug view)");
+            "Highlight Affected Pixels — show which pixels would be corrected (debug view)");
+
+        // Flood fill seed point
+        info.SetPropertyControlValue(
+            PropertyNames.FloodSeedPoint,
+            ControlInfoPropertyNames.DisplayName,
+            "Flood Fill Start Point");
+        info.SetPropertyControlType(
+            PropertyNames.FloodSeedPoint,
+            PropertyControlType.PanAndSlider);
 
         info.SetPropertyControlValue(
             PropertyNames.FloodThreshold,
@@ -173,7 +190,20 @@ public sealed class ColorDeltaKeyEffect : PropertyBasedBitmapEffect
         info.SetPropertyControlValue(
             PropertyNames.FloodThreshold,
             ControlInfoPropertyNames.Description,
-            "Controls how far the fill spreads. Only used in Flood Fill mode.");
+            "Controls how far the fill spreads from the start point.");
+
+        // Auto-calibrate button
+        info.SetPropertyControlValue(
+            PropertyNames.AutoCalibrate,
+            ControlInfoPropertyNames.DisplayName,
+            "Auto Calibrate");
+        info.SetPropertyControlValue(
+            PropertyNames.AutoCalibrate,
+            ControlInfoPropertyNames.Description,
+            "Analyze the image to find optimal tolerance settings.");
+        info.SetPropertyControlType(
+            PropertyNames.AutoCalibrate,
+            PropertyControlType.IncrementButton);
 
         return info;
     }
@@ -181,42 +211,68 @@ public sealed class ColorDeltaKeyEffect : PropertyBasedBitmapEffect
     // ── Read property values when user changes them ──
     protected override void OnSetToken(PropertyBasedEffectConfigToken? newToken)
     {
-        this.screenChannel = (DeltaKeyerMath.ScreenChannel)(int)
-            newToken!.GetProperty<StaticListChoiceProperty>(PropertyNames.ScreenChannel)!.Value;
+        // Read sample point (normalized -1..+1 from PanAndSlider)
+        var sampleVec = newToken!.GetProperty<DoubleVectorProperty>(PropertyNames.SamplePoint)!.Value;
+
+        // Read mode
         this.mode = (ModeType)(int)
-            newToken!.GetProperty<StaticListChoiceProperty>(PropertyNames.Mode)!.Value;
+            newToken.GetProperty<StaticListChoiceProperty>(PropertyNames.Mode)!.Value;
 
-        // Tolerance maps to cleanWhite: 0..100 -> 0.0..1.0
-        this.cleanWhite = newToken!.GetProperty<Int32Property>(PropertyNames.Tolerance)!.Value / 100f;
+        // Read tolerance (cleanWhite): 0.0..1.0 directly
+        this.cleanWhite = (float)newToken.GetProperty<DoubleProperty>(PropertyNames.Tolerance)!.Value;
 
-        this.preserveDetail = newToken!.GetProperty<BooleanProperty>(PropertyNames.PreserveDetail)!.Value;
+        // Clean Black: delta below this = fully opaque. 0.0..1.0 directly
+        this.cleanBlack = (float)newToken.GetProperty<DoubleProperty>(PropertyNames.CleanBlack)!.Value;
 
-        // DetailSensitivity maps to cleanBlack: 0..100 -> 0.0..cleanWhite
-        // Higher sensitivity = lower cleanBlack = more detail preserved
-        float detailRaw = newToken!.GetProperty<Int32Property>(PropertyNames.DetailSensitivity)!.Value / 100f;
-        this.cleanBlack = this.cleanWhite * (1f - detailRaw);
+        this.spillSuppression = newToken.GetProperty<BooleanProperty>(PropertyNames.SpillSuppression)!.Value;
+        this.spillStrength = newToken.GetProperty<Int32Property>(PropertyNames.SpillStrength)!.Value / 100f;
+        this.highlightSpillPixels = newToken.GetProperty<BooleanProperty>(PropertyNames.HighlightSpillPixels)!.Value;
 
-        this.spillSuppression = newToken!.GetProperty<BooleanProperty>(PropertyNames.SpillSuppression)!.Value;
-        this.spillStrength = newToken!.GetProperty<Int32Property>(PropertyNames.SpillStrength)!.Value / 100f;
-        this.highlightSpillPixels = newToken!.GetProperty<BooleanProperty>(PropertyNames.HighlightSpillPixels)!.Value;
+        this.floodThreshold = newToken.GetProperty<Int32Property>(PropertyNames.FloodThreshold)!.Value / 100f;
 
-        this.floodThreshold = newToken!.GetProperty<Int32Property>(PropertyNames.FloodThreshold)!.Value / 100f;
+        // Get source bitmap for sampling
+        using var srcBitmap = Environment.GetSourceBitmapBgra32();
+        using var srcLock = srcBitmap.Lock(new RectInt32(0, 0, srcBitmap.Size));
+        var src = srcLock.AsRegionPtr();
+        int width = srcBitmap.Size.Width;
+        int height = srcBitmap.Size.Height;
 
-        // Compute flood mask if in flood fill mode
+        // Convert normalized sample point (-1..+1) to pixel coordinates
+        int sampleX = (int)Math.Clamp((sampleVec.X + 1.0) * 0.5 * width, 0, width - 1);
+        int sampleY = (int)Math.Clamp((sampleVec.Y + 1.0) * 0.5 * height, 0, height - 1);
+
+        // Sample the pixel and detect dominant channel
+        var samplePixel = src[sampleX, sampleY];
+        this.domChannel = DeltaKeyerMath.DetectDominantChannel(
+            samplePixel.R, samplePixel.G, samplePixel.B);
+
+        // Compute gain from sample pixel's delta
+        float sampleDelta = DeltaKeyerMath.ComputeDelta(
+            samplePixel.R, samplePixel.G, samplePixel.B, this.domChannel);
+        this.gain = sampleDelta > 0.01f ? 1f / sampleDelta : 1f;
+
+        // Auto-calibrate: check if button was clicked (value incremented)
+        int autoCalibrateValue = newToken.GetProperty<Int32Property>(PropertyNames.AutoCalibrate)!.Value;
+        if (autoCalibrateValue != this.lastAutoCalibrateValue)
+        {
+            this.lastAutoCalibrateValue = autoCalibrateValue;
+            RunAutoCalibrate(src, width, height);
+            // Override cleanBlack/cleanWhite with auto-calibrated values
+            this.cleanWhite = this.autoCleanWhite;
+            this.cleanBlack = this.autoCleanBlack;
+        }
+
+        // Flood fill mask
         if (this.mode == ModeType.FloodFill)
         {
-            using var srcBitmap = Environment.GetSourceBitmapBgra32();
-            using var srcLock = srcBitmap.Lock(new RectInt32(0, 0, srcBitmap.Size));
-            var src = srcLock.AsRegionPtr();
-
-            // Use center of selection as flood start point
-            var selBounds = Environment.Selection.RenderBounds;
-            var startPoint = new Point2Int32(
-                selBounds.Left + selBounds.Width / 2,
-                selBounds.Top + selBounds.Height / 2);
+            var seedVec = newToken.GetProperty<DoubleVectorProperty>(PropertyNames.FloodSeedPoint)!.Value;
+            int seedX = (int)Math.Clamp((seedVec.X + 1.0) * 0.5 * width, 0, width - 1);
+            int seedY = (int)Math.Clamp((seedVec.Y + 1.0) * 0.5 * height, 0, height - 1);
 
             this.floodMask = FloodFillEngine.ComputeFloodMask(
-                src, srcBitmap.Size, startPoint, this.screenChannel, this.floodThreshold);
+                src, srcBitmap.Size,
+                new Point2Int32(seedX, seedY),
+                this.domChannel, this.gain, this.floodThreshold);
         }
         else
         {
@@ -224,6 +280,42 @@ public sealed class ColorDeltaKeyEffect : PropertyBasedBitmapEffect
         }
 
         base.OnSetToken(newToken);
+    }
+
+    /// <summary>
+    /// Scan the image to auto-calibrate cleanBlack/cleanWhite from the
+    /// histogram of positive (normalized) delta values.
+    /// </summary>
+    private void RunAutoCalibrate(RegionPtr<ColorBgra32> src, int width, int height)
+    {
+        var positiveDeltas = new List<float>(width * height / 4);
+
+        // Subsample every 2nd pixel for speed on large images
+        for (int y = 0; y < height; y += 2)
+        {
+            for (int x = 0; x < width; x += 2)
+            {
+                var pixel = src[x, y];
+                float delta = DeltaKeyerMath.ComputeDelta(
+                    pixel.R, pixel.G, pixel.B, this.domChannel) * this.gain;
+                if (delta > 0f)
+                    positiveDeltas.Add(delta);
+            }
+        }
+
+        if (positiveDeltas.Count < 10)
+        {
+            this.autoCleanBlack = 0.05f;
+            this.autoCleanWhite = 0.30f;
+            return;
+        }
+
+        positiveDeltas.Sort();
+
+        // cleanBlack: 5th percentile (shadows live here)
+        this.autoCleanBlack = positiveDeltas[positiveDeltas.Count * 5 / 100];
+        // cleanWhite: 85th percentile (pure screen above here)
+        this.autoCleanWhite = positiveDeltas[positiveDeltas.Count * 85 / 100];
     }
 
     // ── Per-tile render ──
@@ -240,11 +332,12 @@ public sealed class ColorDeltaKeyEffect : PropertyBasedBitmapEffect
         RegionPtr<ColorBgra32> outputSubRegion = outputLock.AsRegionPtr();
         var outputRegion = outputSubRegion.OffsetView(-outputBounds.Location);
 
-        // Capture fields locally for the hot loop
-        var channel = this.screenChannel;
+        // Capture fields for the hot loop
+        int channel = this.domChannel;
+        float g = this.gain;
         float cBlack = this.cleanBlack;
         float cWhite = this.cleanWhite;
-        bool detail = this.preserveDetail;
+
         bool doSpill = this.spillSuppression;
         float spill = this.spillStrength;
         bool highlightSpill = this.highlightSpillPixels;
@@ -258,41 +351,38 @@ public sealed class ColorDeltaKeyEffect : PropertyBasedBitmapEffect
             for (int x = outputBounds.Left; x < outputBounds.Right; ++x)
             {
                 ColorBgra32 src = sourceRegion[x, y];
-                byte r = src.R, g = src.G, b = src.B, a = src.A;
+                byte r = src.R, gb = src.G, b = src.B, a = src.A;
 
-                // If flood fill mode, only process pixels in the mask
-                if (isFloodFill)
+                // Flood fill: skip pixels not in mask
+                if (isFloodFill && (mask == null || !mask[x, y]))
                 {
-                    if (mask == null || !mask[x, y])
-                    {
-                        outputRegion[x, y] = src;
-                        continue;
-                    }
+                    outputRegion[x, y] = src;
+                    continue;
                 }
 
-                // Compute delta and alpha
-                float delta = DeltaKeyerMath.ComputeDelta(r, g, b, channel);
-                float newAlpha = DeltaKeyerMath.ComputeAlpha(delta, cBlack, cWhite, detail);
+                // Compute normalized delta and alpha
+                float delta = DeltaKeyerMath.ComputeDelta(r, gb, b, channel) * g;
+                float newAlpha = DeltaKeyerMath.ComputeAlpha(delta, cBlack, cWhite);
 
-                // Apply alpha (combine with existing alpha)
+                // Combine with existing alpha
                 byte finalAlpha = (byte)Math.Clamp((int)(newAlpha * a + 0.5f), 0, 255);
 
-                // Spill suppression on foreground pixels (alpha > 0)
-                byte finalR = r, finalG = g, finalB = b;
+                // Spill suppression on foreground pixels
+                byte finalR = r, finalG = gb, finalB = b;
                 if (doSpill && finalAlpha > 0)
                 {
-                    if (highlightSpill && DeltaKeyerMath.HasSpill(r, g, b, channel))
+                    if (highlightSpill && DeltaKeyerMath.HasSpill(r, gb, b, channel))
                     {
-                        // Debug view: invert color of affected pixels
+                        // Debug: invert color of affected pixels
                         finalR = (byte)(255 - r);
-                        finalG = (byte)(255 - g);
+                        finalG = (byte)(255 - gb);
                         finalB = (byte)(255 - b);
-                        finalAlpha = 255; // Force opaque so highlight is visible
+                        finalAlpha = 255;
                     }
                     else
                     {
                         (finalR, finalG, finalB) = DeltaKeyerMath.SuppressSpill(
-                            r, g, b, channel, spill);
+                            r, gb, b, channel, spill);
                     }
                 }
 

@@ -5,95 +5,98 @@ namespace AN.ColorDeltaKeyer;
 
 /// <summary>
 /// Pure math functions for the delta keyer algorithm.
-/// No Paint.NET dependencies — just pixel math.
 /// </summary>
 internal static class DeltaKeyerMath
 {
     /// <summary>
-    /// Screen channel identity.
-    /// </summary>
-    public enum ScreenChannel { Red, Green, Blue }
-
-    /// <summary>
-    /// Compute the "delta" for a pixel — how much the screen channel
-    /// dominates over the other two channels.
-    /// Positive delta = pixel looks like screen color.
-    /// Negative or zero = pixel is foreground.
+    /// Detect dominant channel from RGB. Returns 0=Red, 1=Green, 2=Blue.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static float ComputeDelta(byte r, byte g, byte b, ScreenChannel channel)
+    public static int DetectDominantChannel(byte r, byte g, byte b)
+    {
+        if (g >= r && g >= b) return 1;
+        if (b >= r && b >= g) return 2;
+        return 0;
+    }
+
+    /// <summary>
+    /// Compute delta: how much the screen channel exceeds the average of the other two.
+    /// High positive value = screen-like pixel.
+    /// Low/negative value = foreground pixel.
+    /// After gain normalization, pure screen sample = 1.0.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static float ComputeDelta(byte r, byte g, byte b, int domChannel)
     {
         const float inv255 = 1f / 255f;
-        return channel switch
+        float fr = r * inv255, fg = g * inv255, fb = b * inv255;
+        return domChannel switch
         {
-            ScreenChannel.Green => (g - Math.Max(r, b)) * inv255,
-            ScreenChannel.Blue => (b - Math.Max(r, g)) * inv255,
-            ScreenChannel.Red => (r - Math.Max(g, b)) * inv255,
+            0 => fr - (fg + fb) * 0.5f,
+            1 => fg - (fr + fb) * 0.5f,
+            2 => fb - (fr + fg) * 0.5f,
             _ => 0f
         };
     }
 
     /// <summary>
-    /// Standard Hermite smoothstep interpolation.
-    /// Returns 0 when x &lt;= edge0, 1 when x &gt;= edge1,
-    /// smooth ramp between.
+    /// Compute alpha from gain-normalized delta.
+    ///
+    /// normalizedDelta is high for screen pixels (~1.0) and low/negative for foreground.
+    ///
+    /// cleanWhite: the threshold above which pixels become fully TRANSPARENT (removed).
+    ///   cleanWhite=1.0 means only exact screen match is removed (do nothing).
+    ///   cleanWhite=0.0 means everything with any positive delta is removed (max aggressive).
+    ///
+    /// cleanBlack: the threshold below which pixels are fully OPAQUE (kept).
+    ///   Foreground pixels have low/negative delta, so cleanBlack protects them.
+    ///
+    /// Between cleanBlack and cleanWhite: linear ramp (partial transparency).
+    ///
+    /// NOTE: cleanBlack must be LESS than cleanWhite for a ramp to exist.
+    ///   If cleanBlack >= cleanWhite, it's a hard cut at cleanWhite.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static float Smoothstep(float edge0, float edge1, float x)
+    public static float ComputeAlpha(float normalizedDelta, float cleanBlack, float cleanWhite)
     {
-        if (edge1 <= edge0) return x <= edge0 ? 0f : 1f;
-        float t = Math.Clamp((x - edge0) / (edge1 - edge0), 0f, 1f);
-        return t * t * (3f - 2f * t);
+        // Above cleanWhite = fully transparent (screen)
+        if (normalizedDelta >= cleanWhite)
+            return 0f;
+
+        // Below cleanBlack = fully opaque (foreground)
+        if (normalizedDelta <= cleanBlack)
+            return 1f;
+
+        // Between: linear ramp from opaque (at cleanBlack) to transparent (at cleanWhite)
+        // As normalizedDelta goes from cleanBlack to cleanWhite, alpha goes from 1 to 0
+        return 1f - (normalizedDelta - cleanBlack) / (cleanWhite - cleanBlack);
     }
 
     /// <summary>
-    /// Compute alpha for a pixel given its delta and threshold parameters.
-    /// cleanBlack: delta at or below this = fully transparent (pure screen).
-    /// cleanWhite: delta at or above this = fully opaque (pure foreground).
-    /// preserveDetail: if false, uses hard cutoff (binary alpha).
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static float ComputeAlpha(float delta, float cleanBlack, float cleanWhite, bool preserveDetail)
-    {
-        if (!preserveDetail)
-        {
-            // Hard binary cutoff: anything with positive delta above cleanBlack is transparent
-            return delta > cleanBlack ? 0f : 1f;
-        }
-
-        // Smooth ramp: delta in [cleanBlack..cleanWhite] maps to alpha in [1..0]
-        return 1f - Smoothstep(cleanBlack, cleanWhite, delta);
-    }
-
-    /// <summary>
-    /// Apply spill suppression — remove excess screen channel color from foreground pixels.
-    /// Returns corrected RGB values.
+    /// Spill suppression: remove excess screen channel from foreground pixels.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static (byte R, byte G, byte B) SuppressSpill(
-        byte r, byte g, byte b,
-        ScreenChannel channel, float strength)
+        byte r, byte g, byte b, int domChannel, float strength)
     {
         if (strength <= 0f) return (r, g, b);
 
         float fr = r, fg = g, fb = b;
         float spillAmount;
 
-        switch (channel)
+        switch (domChannel)
         {
-            case ScreenChannel.Green:
-                spillAmount = fg - Math.Max(fr, fb);
+            case 1:
+                spillAmount = fg - (fr + fb) * 0.5f;
                 if (spillAmount > 0)
                 {
                     fg -= spillAmount * strength;
-                    // Redistribute toward neutral
                     fr += spillAmount * strength * 0.5f;
                     fb += spillAmount * strength * 0.5f;
                 }
                 break;
-
-            case ScreenChannel.Blue:
-                spillAmount = fb - Math.Max(fr, fg);
+            case 2:
+                spillAmount = fb - (fr + fg) * 0.5f;
                 if (spillAmount > 0)
                 {
                     fb -= spillAmount * strength;
@@ -101,9 +104,8 @@ internal static class DeltaKeyerMath
                     fg += spillAmount * strength * 0.5f;
                 }
                 break;
-
-            case ScreenChannel.Red:
-                spillAmount = fr - Math.Max(fg, fb);
+            case 0:
+                spillAmount = fr - (fg + fb) * 0.5f;
                 if (spillAmount > 0)
                 {
                     fr -= spillAmount * strength;
@@ -121,17 +123,16 @@ internal static class DeltaKeyerMath
     }
 
     /// <summary>
-    /// Check if a pixel would be affected by spill suppression
-    /// (i.e., has positive spill amount).
+    /// Check if a pixel has spill (screen channel exceeds average of other two).
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool HasSpill(byte r, byte g, byte b, ScreenChannel channel)
+    public static bool HasSpill(byte r, byte g, byte b, int domChannel)
     {
-        return channel switch
+        return domChannel switch
         {
-            ScreenChannel.Green => g > Math.Max(r, b),
-            ScreenChannel.Blue => b > Math.Max(r, g),
-            ScreenChannel.Red => r > Math.Max(g, b),
+            0 => r > (g + b) * 0.5f,
+            1 => g > (r + b) * 0.5f,
+            2 => b > (r + g) * 0.5f,
             _ => false
         };
     }
